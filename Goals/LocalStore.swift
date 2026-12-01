@@ -116,7 +116,7 @@ actor APIClient {
         case (_, "categories", _):
             result = try categories(method, rest.dropFirst().first, body)
         case ("PUT", "order", _):
-            try reorder(list(body["list"]), ids: body["ids"] as? [String] ?? [])
+            try reorder(parseList(body["list"]), ids: body["ids"] as? [String] ?? [])
             result = nil
         case ("DELETE", "order", _):
             db.customOrders.remove(try parseList(body["list"]))

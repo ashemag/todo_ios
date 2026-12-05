@@ -45,7 +45,9 @@ private struct MonthPayload: Encodable {
 ///   deleted from a day stay deleted.
 /// - A new template goal joins today and every upcoming day already filled.
 ///   Editing or deleting one updates today's and upcoming copies that aren't
-///   done; past days and completed goals keep theirs.
+///   done or missed; past days and completed or missed goals keep theirs.
+/// - A goal is done or missed, never both: marking one clears the other, and
+///   moving a goal to another day clears missed.
 /// - Lists sort by priority until reordered by hand.
 actor APIClient {
     static let shared = APIClient()
@@ -163,9 +165,9 @@ actor APIClient {
         let have = Set(db.goals.filter { $0.day == day }.compactMap(\.templateItemId))
         var position = nextGoalPosition(on: day)
         for item in db.template.sorted(by: { $0.position < $1.position }) where !have.contains(item.id) {
-            db.goals.append(DailyGoal(id: newID(), day: day, title: item.title, categoryId: item.categoryId,
-                                      priority: item.priority, completedAt: nil, position: position,
-                                      templateItemId: item.id))
+            db.goals.append(DailyGoal(id: newID(), day: day, title: item.title, description: item.description,
+                                      categoryId: item.categoryId, priority: item.priority, completedAt: nil,
+                                      position: position, templateItemId: item.id))
             position += 1
         }
         db.populatedDays.insert(day)
@@ -180,6 +182,7 @@ actor APIClient {
     private func addGoal(_ body: [String: Any]) throws -> DailyGoal {
         let day = try parseDay(body["day"])
         let goal = DailyGoal(id: newID(), day: day, title: try parseTitle(body["title"]),
+                             description: try parseDescription(body["description"]),
                              categoryId: try parseCategoryId(body["categoryId"]), priority: try parsePriority(body["priority"]),
                              completedAt: nil, position: nextGoalPosition(on: day), templateItemId: nil)
         db.goals.append(goal)
@@ -189,17 +192,28 @@ actor APIClient {
     private func updateGoal(_ id: String, _ body: [String: Any]) throws -> DailyGoal {
         guard let i = db.goals.firstIndex(where: { $0.id == id }) else { throw APIError.notFound }
         var goal = db.goals[i]
-        if let completed = body["completed"] as? Bool {
+        let completed = body["completed"] as? Bool
+        let missed = body["missed"] as? Bool
+        if completed == true && missed == true { throw APIError.invalid("A goal can\u{2019}t be done and missed.") }
+        // Done and missed rule each other out: setting one clears the other.
+        if let completed {
             goal.completedAt = completed ? ISO8601DateFormatter().string(from: Date()) : nil
+            if completed { goal.missedAt = nil }
+        }
+        if let missed {
+            goal.missedAt = missed ? ISO8601DateFormatter().string(from: Date()) : nil
+            if missed { goal.completedAt = nil }
         }
         if body["title"] != nil { goal.title = try parseTitle(body["title"]) }
+        if body.keys.contains("description") { goal.description = try parseDescription(body["description"]) }
         if body.keys.contains("categoryId") { goal.categoryId = try parseCategoryId(body["categoryId"]) }
         if body.keys.contains("priority") { goal.priority = try parsePriority(body["priority"]) }
         if body["day"] != nil {
-            // Moved to another day: it goes to the end and stops following the template.
+            // Moved to another day: it goes to the end, stops following the
+            // template and is no longer missed.
             let day = try parseDay(body["day"])
-            goal = DailyGoal(id: goal.id, day: day, title: goal.title, categoryId: goal.categoryId,
-                             priority: goal.priority, completedAt: goal.completedAt,
+            goal = DailyGoal(id: goal.id, day: day, title: goal.title, description: goal.description,
+                             categoryId: goal.categoryId, priority: goal.priority, completedAt: goal.completedAt,
                              position: nextGoalPosition(on: day), templateItemId: nil)
         }
         db.goals[i] = goal
@@ -213,32 +227,36 @@ actor APIClient {
         switch (method, id) {
         case ("POST", nil):
             let item = TemplateItem(id: newID(), title: try parseTitle(body["title"]),
+                                    description: try parseDescription(body["description"]),
                                     categoryId: try parseCategoryId(body["categoryId"]), priority: try parsePriority(body["priority"]),
                                     position: (db.template.map(\.position).max() ?? -1) + 1)
             db.template.append(item)
             // Joins today and every upcoming day that's already filled.
             for day in db.populatedDays where day >= today
                 && !db.goals.contains(where: { $0.day == day && $0.templateItemId == item.id }) {
-                db.goals.append(DailyGoal(id: newID(), day: day, title: item.title, categoryId: item.categoryId,
-                                          priority: item.priority, completedAt: nil,
+                db.goals.append(DailyGoal(id: newID(), day: day, title: item.title, description: item.description,
+                                          categoryId: item.categoryId, priority: item.priority, completedAt: nil,
                                           position: nextGoalPosition(on: day), templateItemId: item.id))
             }
             return item
         case ("PATCH", let id?):
             guard let i = db.template.firstIndex(where: { $0.id == id }) else { throw APIError.notFound }
             if body["title"] != nil { db.template[i].title = try parseTitle(body["title"]) }
+            if body.keys.contains("description") { db.template[i].description = try parseDescription(body["description"]) }
             if body.keys.contains("categoryId") { db.template[i].categoryId = try parseCategoryId(body["categoryId"]) }
             if body.keys.contains("priority") { db.template[i].priority = try parsePriority(body["priority"]) }
             let item = db.template[i]
-            // Today's and upcoming copies that aren't done yet follow the template.
-            for g in db.goals.indices where db.goals[g].templateItemId == id && db.goals[g].day >= today && !db.goals[g].isDone {
+            // Today's and upcoming copies that aren't done or missed follow the template.
+            for g in db.goals.indices where db.goals[g].templateItemId == id && db.goals[g].day >= today
+                && !db.goals[g].isDone && !db.goals[g].isMissed {
                 db.goals[g].title = item.title
+                db.goals[g].description = item.description
                 db.goals[g].categoryId = item.categoryId
                 db.goals[g].priority = item.priority
             }
             return item
         case ("DELETE", let id?):
-            db.goals.removeAll { $0.templateItemId == id && $0.day >= today && !$0.isDone }
+            db.goals.removeAll { $0.templateItemId == id && $0.day >= today && !$0.isDone && !$0.isMissed }
             for g in db.goals.indices where db.goals[g].templateItemId == id { db.goals[g].templateItemId = nil }
             db.template.removeAll { $0.id == id }
             return nil
@@ -343,6 +361,26 @@ actor APIClient {
     }
 
     private func parseText(_ value: Any?) throws -> String { try parseTitle(value, limit: 300) }
+
+    /// Up to 2,000 characters, keeping line breaks; trims the ends and
+    /// collapses runs of blank lines. Empty or null means no description.
+    private func parseDescription(_ value: Any?) throws -> String? {
+        guard let value, !(value is NSNull) else { return nil }
+        guard let text = value as? String else { throw APIError.invalid("Invalid description.") }
+        var clean = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+            .map { (line: String) -> String in
+                var line = line
+                while let last = line.last, last.isWhitespace { line.removeLast() }
+                return line
+            }
+            .joined(separator: "\n")
+        while clean.contains("\n\n\n") { clean = clean.replacingOccurrences(of: "\n\n\n", with: "\n\n") }
+        clean = String(clean.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2000))
+        return clean.isEmpty ? nil : clean
+    }
 
     private func parseCategoryId(_ value: Any?) throws -> String? {
         guard let id = value as? String else { return nil }

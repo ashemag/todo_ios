@@ -31,9 +31,15 @@ final class GoalsStore: ObservableObject {
 
     /// A day as shown: completed goals first (collapsed), then open ones,
     /// each group by priority, or by hand once the day has been reordered.
+    /// Missed goals are left out (see missedGoals).
     func goals(on day: String) -> [DailyGoal] {
-        let ordered = orderItems((data?.goals ?? []).filter { $0.day == day }, custom: isCustomOrder(day))
+        let ordered = orderItems((data?.goals ?? []).filter { $0.day == day && !$0.isMissed }, custom: isCustomOrder(day))
         return ordered.filter(\.isDone) + ordered.filter { !$0.isDone }
+    }
+
+    /// A day's missed goals, kept in their own collapsed group.
+    func missedGoals(on day: String) -> [DailyGoal] {
+        orderItems((data?.goals ?? []).filter { $0.day == day && $0.isMissed }, custom: isCustomOrder(day))
     }
 
     func progress(on day: String) -> (done: Int, total: Int) {
@@ -144,9 +150,24 @@ final class GoalsStore: ObservableObject {
         run({ data in
             if let i = data.goals.firstIndex(where: { $0.id == goal.id }) {
                 data.goals[i].completedAt = done ? ISO8601DateFormatter().string(from: Date()) : nil
+                if done { data.goals[i].missedAt = nil }
             }
         }) { [api] in
             try await api.send("/goals/\(goal.id)/", method: "PATCH", body: ["completed": done])
+        }
+    }
+
+    /// Marks a goal missed (it leaves the day's list) or restores it.
+    func setMissed(_ goal: DailyGoal, _ missed: Bool) {
+        guard !goal.id.hasPrefix("temp-"), missed != goal.isMissed else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        run({ data in
+            if let i = data.goals.firstIndex(where: { $0.id == goal.id }) {
+                data.goals[i].missedAt = missed ? ISO8601DateFormatter().string(from: Date()) : nil
+                if missed { data.goals[i].completedAt = nil }
+            }
+        }) { [api] in
+            try await api.send("/goals/\(goal.id)/", method: "PATCH", body: ["missed": missed])
         }
     }
 
@@ -156,6 +177,24 @@ final class GoalsStore: ObservableObject {
             if let i = data.goals.firstIndex(where: { $0.id == goal.id }) { data.goals[i].title = title }
         }) { [api] in
             try await api.send("/goals/\(goal.id)/", method: "PATCH", body: ["title": title])
+        }
+    }
+
+    /// Saves an edited title and description (nil clears the description).
+    func update(_ goal: DailyGoal, title: String, description: String?) {
+        guard !goal.id.hasPrefix("temp-") else { return }
+        var body: [String: Any] = [:]
+        if title != goal.title { body["title"] = title }
+        if description != goal.description { body["description"] = jsonValue(description) }
+        guard !body.isEmpty else { return }
+        let payload = body
+        run({ data in
+            if let i = data.goals.firstIndex(where: { $0.id == goal.id }) {
+                data.goals[i].title = title
+                data.goals[i].description = description
+            }
+        }) { [api] in
+            try await api.send("/goals/\(goal.id)/", method: "PATCH", body: payload)
         }
     }
 
@@ -185,7 +224,8 @@ final class GoalsStore: ObservableObject {
             guard let i = data.goals.firstIndex(where: { $0.id == goal.id }) else { return }
             if Days.month(of: day) == data.month {
                 let old = data.goals[i]
-                data.goals[i] = DailyGoal(id: old.id, day: day, title: old.title, categoryId: old.categoryId,
+                data.goals[i] = DailyGoal(id: old.id, day: day, title: old.title, description: old.description,
+                                          categoryId: old.categoryId,
                                           priority: old.priority, completedAt: old.completedAt,
                                           position: Int.max, templateItemId: nil)
             } else {
@@ -210,7 +250,8 @@ final class GoalsStore: ObservableObject {
     }
 
     func missingTemplate(on day: String) -> [TemplateItem] {
-        let have = Set(goals(on: day).compactMap(\.templateItemId))
+        // Missed template goals still count as on the day.
+        let have = Set((data?.goals ?? []).filter { $0.day == day }.compactMap(\.templateItemId))
         return template.filter { !have.contains($0.id) }
     }
 
@@ -273,15 +314,24 @@ final class GoalsStore: ObservableObject {
         }
     }
 
-    func updateTemplateItem(_ item: TemplateItem, title: String? = nil, categoryId: String?? = nil, priority: Priority?? = nil) {
+    func updateTemplateItem(
+        _ item: TemplateItem,
+        title: String? = nil,
+        description: String?? = nil,
+        categoryId: String?? = nil,
+        priority: Priority?? = nil
+    ) {
         guard !item.id.hasPrefix("temp-") else { return }
         var body: [String: Any] = [:]
         if let title { body["title"] = title }
+        if let description { body["description"] = jsonValue(description) }
         if let categoryId { body["categoryId"] = jsonValue(categoryId) }
         if let priority { body["priority"] = jsonValue(priority?.rawValue) }
+        guard !body.isEmpty else { return }
         run({ data in
             if let i = data.template.firstIndex(where: { $0.id == item.id }) {
                 if let title { data.template[i].title = title }
+                if let description { data.template[i].description = description }
                 if let categoryId { data.template[i].categoryId = categoryId }
                 if let priority { data.template[i].priority = priority }
             }

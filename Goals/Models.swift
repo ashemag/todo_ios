@@ -58,6 +58,8 @@ let templateList = "template"
 struct TemplateItem: Codable, Identifiable, Hashable, Orderable {
     let id: String
     var title: String
+    /// Optional details; lists show the first line.
+    var description: String? = nil
     var categoryId: String?
     var priority: Priority?
     var position: Int
@@ -68,14 +70,29 @@ struct DailyGoal: Codable, Identifiable, Hashable, Orderable {
     /// yyyy-MM-dd
     let day: String
     var title: String
+    /// Optional details; lists show the first line.
+    var description: String? = nil
     var categoryId: String?
     /// Unset until you pick one.
     var priority: Priority?
     var completedAt: String?
+    /// Set when marked missed: the goal leaves the day's list and its progress.
+    var missedAt: String? = nil
     var position: Int
     var templateItemId: String?
 
     var isDone: Bool { completedAt != nil }
+    var isMissed: Bool { missedAt != nil }
+}
+
+/// The first line of a description for a list row, with "…" when there's more.
+func descriptionPreview(_ text: String?) -> String? {
+    let lines = (text ?? "")
+        .components(separatedBy: .newlines)
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { !$0.isEmpty }
+    guard let first = lines.first else { return nil }
+    return lines.count > 1 ? first + " …" : first
 }
 
 /// One line of a day's gratitude list.

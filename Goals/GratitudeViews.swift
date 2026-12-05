@@ -104,19 +104,20 @@ struct AddGratitudeRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             GratitudeNumber(number: number, muted: true)
-            TextField("I\u{2019}m grateful for\u{2026}", text: $text)
-                .focused($focused)
-                .submitLabel(.done)
-                .onSubmit(add)
+            EntryField(placeholder: "I\u{2019}m grateful for\u{2026}", text: $text, focused: $focused, onReturn: add)
         }
         .padding(.vertical, 2)
     }
 
-    private func add() {
-        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
-        store.addGratitude(clean, on: day)
+    /// Return adds the line and keeps the keyboard up for the next one;
+    /// Return on an empty line puts the keyboard away.
+    private func add(_ value: String) {
+        let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
         text = ""
-        focused = true
+        guard !clean.isEmpty else {
+            focused = false
+            return
+        }
+        store.addGratitude(clean, on: day)
     }
 }

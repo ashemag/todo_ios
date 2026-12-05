@@ -30,6 +30,7 @@ struct TemplateSheet: View {
                     Text("On every day from your first day on. Changes update today and upcoming days; past days and completed goals keep theirs. Long-press a goal to drag it.")
                 }
             }
+            .keyboardDismissable()
             .navigationTitle("Morning template")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -43,28 +44,33 @@ struct TemplateRow: View {
     @EnvironmentObject private var store: GoalsStore
     let item: TemplateItem
     @State private var editing = false
-    @State private var draft = ""
 
     var body: some View {
         HStack(spacing: 12) {
             Circle().fill(Color.secondary.opacity(0.5)).frame(width: 6, height: 6).frame(width: 22)
-            Text(item.title)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    draft = item.title
-                    editing = true
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                if let preview = descriptionPreview(item.description) {
+                    Text(preview)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { editing = true }
             PriorityMenu(selected: item.priority) { store.updateTemplateItem(item, priority: .some($0)) }
             CategoryMenu(selected: item.categoryId) { store.updateTemplateItem(item, categoryId: .some($0)) }
         }
-        .alert("Edit morning goal", isPresented: $editing) {
-            TextField("Goal", text: $draft)
-            Button("Save") {
-                let title = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !title.isEmpty && title != item.title { store.updateTemplateItem(item, title: title) }
+        .sheet(isPresented: $editing) {
+            GoalEditSheet(heading: "Morning goal", title: item.title, details: item.description) { title, details in
+                store.updateTemplateItem(
+                    item,
+                    title: title != item.title ? title : nil,
+                    description: details != item.description ? .some(details) : nil
+                )
             }
-            Button("Cancel", role: .cancel) {}
         }
     }
 }
@@ -99,6 +105,7 @@ struct CategoriesSheet: View {
                     Text("Swipe to delete. Goals keep their text and lose the tag.")
                 }
             }
+            .keyboardDismissable()
             .navigationTitle("Categories")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -217,5 +224,66 @@ struct MoveDaySheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+/// Edits a goal's title and its details (a few lines, optional).
+struct GoalEditSheet: View {
+    let heading: String
+    let onSave: (String, String?) -> Void
+    @State private var title: String
+    @State private var details: String
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focus: Field?
+
+    private enum Field { case title, details }
+
+    init(heading: String, title: String, details: String?, onSave: @escaping (String, String?) -> Void) {
+        self.heading = heading
+        self.onSave = onSave
+        _title = State(initialValue: title)
+        _details = State(initialValue: details ?? "")
+    }
+
+    private var cleanTitle: String {
+        title.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Goal", text: $title)
+                        .focused($focus, equals: .title)
+                        .submitLabel(.next)
+                        .onSubmit { focus = .details }
+                }
+                Section("Details") {
+                    TextField("Add details", text: $details, axis: .vertical)
+                        .lineLimit(4...12)
+                        .focused($focus, equals: .details)
+                }
+            }
+            .keyboardDismissable()
+            .navigationTitle(heading)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                        .fontWeight(.semibold)
+                        .disabled(cleanTitle.isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func save() {
+        let text = details.trimmingCharacters(in: .whitespacesAndNewlines)
+        onSave(String(cleanTitle.prefix(200)), text.isEmpty ? nil : String(text.prefix(2000)))
+        dismiss()
     }
 }

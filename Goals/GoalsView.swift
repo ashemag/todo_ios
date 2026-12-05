@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct GoalsView: View {
     @EnvironmentObject private var store: GoalsStore
@@ -149,6 +150,8 @@ struct DayList: View {
     @EnvironmentObject private var store: GoalsStore
     /// Completed goals start collapsed.
     @State private var showDone = false
+    /// Missed goals start collapsed too, at the top of the day.
+    @State private var showMissed = false
     /// The goal being sent to a day picked from the calendar.
     @State private var moving: DailyGoal?
 
@@ -158,6 +161,7 @@ struct DayList: View {
         let ids = goals.map(\.id)
         let done = goals.filter(\.isDone)
         let open = goals.filter { !$0.isDone }
+        let missed = store.missedGoals(on: day)
         let progress = store.progress(on: day)
         let missing = store.missingTemplate(on: day)
         List {
@@ -189,6 +193,46 @@ struct DayList: View {
             }
             .padding(.vertical, 8)
             .listRowSeparator(.hidden)
+
+            // Missed goals sit at the top, collapsed.
+            if !missed.isEmpty {
+                Button {
+                    withAnimation(.snappy) { showMissed.toggle() }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "slash.circle")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                        Text("\(missed.count) missed")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(showMissed ? 90 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(showMissed ? "Shown" : "Hidden")
+                .listRowSeparator(.hidden)
+
+                if showMissed {
+                    ForEach(missed) { goal in
+                        GoalRowView(goal: goal)
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) { store.delete(goal) } label: { Label("Delete", systemImage: "trash") }
+                                Button {
+                                    withAnimation(.snappy) { store.setMissed(goal, false) }
+                                } label: {
+                                    Label("Restore", systemImage: "arrow.uturn.backward")
+                                }
+                                .tint(.gray)
+                            }
+                            .listRowSeparator(.hidden)
+                    }
+                }
+            }
 
             if !done.isEmpty {
                 Button {
@@ -244,6 +288,7 @@ struct DayList: View {
         }
         .listStyle(.plain)
         .refreshable { await store.load() }
+        .keyboardDismissable()
         .animation(.default, value: goals)
         .sheet(item: $moving) { goal in
             MoveDaySheet(goal: goal).environmentObject(store)
@@ -271,8 +316,17 @@ struct DayList: View {
                     .tint(.gray)
                 }
             }
+            // Swipe left: delete, or mark missed (it moves to the missed group).
             .swipeActions(edge: .trailing) {
                 Button(role: .destructive) { store.delete(goal) } label: { Label("Delete", systemImage: "trash") }
+                if !goal.isDone {
+                    Button {
+                        withAnimation(.snappy) { store.setMissed(goal, true) }
+                    } label: {
+                        Label("Missed", systemImage: "slash.circle")
+                    }
+                    .tint(.orange)
+                }
             }
             .listRowSeparator(.hidden)
     }
@@ -282,42 +336,56 @@ struct GoalRowView: View {
     @EnvironmentObject private var store: GoalsStore
     let goal: DailyGoal
     @State private var editing = false
-    @State private var draft = ""
 
     var body: some View {
         HStack(spacing: 12) {
-            Button {
-                withAnimation(.snappy) { store.toggle(goal) }
-            } label: {
-                Image(systemName: goal.isDone ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(goal.isDone ? Color.primary : Color.secondary.opacity(0.5))
-                    .contentTransition(.symbolEffect(.replace))
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(goal.isDone ? "Mark not done" : "Mark done")
-
-            Text(goal.title)
-                .strikethrough(goal.isDone, color: .secondary)
-                .foregroundStyle(goal.isDone ? Color.secondary : Color.primary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    draft = goal.title
-                    editing = true
+            if goal.isMissed {
+                // Missed: tap the icon to restore it to the day.
+                Button {
+                    withAnimation(.snappy) { store.setMissed(goal, false) }
+                } label: {
+                    Image(systemName: "slash.circle")
+                        .font(.title3)
+                        .foregroundStyle(Color.secondary)
                 }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Restore")
+            } else {
+                Button {
+                    withAnimation(.snappy) { store.toggle(goal) }
+                } label: {
+                    Image(systemName: goal.isDone ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(goal.isDone ? Color.primary : Color.secondary.opacity(0.5))
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(goal.isDone ? "Mark not done" : "Mark done")
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(goal.title)
+                    .strikethrough(goal.isDone, color: .secondary)
+                    .foregroundStyle(goal.isDone || goal.isMissed ? Color.secondary : Color.primary)
+                if let preview = descriptionPreview(goal.description) {
+                    Text(preview)
+                        .font(.footnote)
+                        .foregroundStyle(goal.isDone ? HierarchicalShapeStyle.tertiary : HierarchicalShapeStyle.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { editing = true }
 
             PriorityMenu(selected: goal.priority) { store.setPriority(goal, $0) }
             CategoryMenu(selected: goal.categoryId) { store.setCategory(goal, $0) }
         }
         .padding(.vertical, 2)
-        .alert("Edit goal", isPresented: $editing) {
-            TextField("Goal", text: $draft)
-            Button("Save") {
-                let title = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !title.isEmpty && title != goal.title { store.rename(goal, to: title) }
+        .sheet(isPresented: $editing) {
+            GoalEditSheet(heading: "Goal", title: goal.title, details: goal.description) { title, details in
+                store.update(goal, title: title, description: details)
             }
-            Button("Cancel", role: .cancel) {}
         }
     }
 }
@@ -337,24 +405,69 @@ struct AddGoalRow: View {
             Image(systemName: "plus.circle")
                 .font(.title3)
                 .foregroundStyle(Color.secondary.opacity(0.5))
-            TextField(placeholder, text: $title)
-                .focused($focused)
-                .submitLabel(.done)
-                .onSubmit(add)
+            EntryField(placeholder: placeholder, text: $title, focused: $focused, onReturn: add)
             PriorityMenu(selected: priority) { priority = $0 }
             CategoryMenu(selected: categoryId) { categoryId = $0 }
         }
         .padding(.vertical, 2)
     }
 
-    private func add() {
-        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
+    /// Return adds the goal and keeps the keyboard up for the next one;
+    /// Return on an empty field puts the keyboard away.
+    private func add(_ text: String) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        title = ""
+        guard !clean.isEmpty else {
+            focused = false
+            return
+        }
         if let onAdd { onAdd(clean, categoryId, priority) } else {
             store.addGoal(clean, categoryId: categoryId, priority: priority, on: day)
         }
-        title = ""
         priority = nil
-        focused = true
+    }
+}
+
+/// A one-line entry field whose Return key adds what's typed without
+/// dropping the keyboard. A standard TextField ends editing on Return, so
+/// refocusing it after each add made the keyboard fall and pop back up. A
+/// vertical TextField keeps focus on Return; the newline is taken back out
+/// here and handed to `onReturn` with the text typed so far.
+struct EntryField: View {
+    let placeholder: String
+    @Binding var text: String
+    var focused: FocusState<Bool>.Binding
+    let onReturn: (String) -> Void
+
+    var body: some View {
+        TextField(placeholder, text: $text, axis: .vertical)
+            .lineLimit(1...4)
+            .focused(focused)
+            .onChange(of: text) { _, value in
+                guard value.contains("\n") else { return }
+                onReturn(value.replacingOccurrences(of: "\n", with: ""))
+            }
+    }
+}
+
+/// Puts the keyboard away from wherever it is.
+@MainActor func hideKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
+extension View {
+    /// Dragging the list down lowers the keyboard, and a key above the
+    /// keyboard puts it away.
+    func keyboardDismissable() -> some View {
+        scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button { hideKeyboard() } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                    }
+                    .accessibilityLabel("Hide keyboard")
+                }
+            }
     }
 }
